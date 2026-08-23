@@ -52,12 +52,14 @@ Snapshots live in `%APPDATA%\accountutility\platforms\<platform>\<name>\`.
 | `x` / `Del` | forget the account |
 | `t` | toggle relaunching the client after a switch |
 | `b` | browse the safety backups of the live Epic / Discord session — `Enter` restores one, `x` deletes it |
+| `m` | import accounts from AccSwitch's store (copied, never moved) |
+| `g` | toggle the warning when a game is running before a switch |
 | `r` | rescan |
 | `Shift+U` | check for / install an update |
 | `c` | copy the session log to the clipboard |
 | `?` / `q` | help / quit |
 
-CLI: `accountutility --list` prints every platform and account and exits;
+CLI: `accountutility --list` prints every platform, running game and account and exits; `--import` copies AccSwitch's accounts in;
 `--version`, `--update`, `--no-update-check` as in every *Utility tool.
 
 ## Build

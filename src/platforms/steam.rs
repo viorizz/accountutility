@@ -144,6 +144,23 @@ fn write_users_document(users: &[Value]) -> String {
 
 /// Switch to the account with `steam_id64`. No-op if it is already the single
 /// active session. When `relaunch` is set, Steam is restarted afterwards.
+/// Steam's own child processes that are not games.
+const HELPERS: &[&str] = &[
+    "steamwebhelper.exe",
+    "steamservice.exe",
+    "steamerrorreporter.exe",
+    "steamerrorreporter64.exe",
+    "gameoverlayui.exe",
+    "steam_monitor.exe",
+    "crashhandler.exe",
+    "crashhandler64.exe",
+];
+
+/// Image names of games currently launched by Steam.
+pub fn running_games() -> Vec<String> {
+    engine::children_of(&["steam.exe"], HELPERS)
+}
+
 pub fn switch(steam_id64: &str, relaunch: bool) -> Result<(), EngineError> {
     let path = loginusers_path()?;
     let users = load_users_container()?;

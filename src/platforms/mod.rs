@@ -150,6 +150,37 @@ impl Platform {
         }
     }
 
+    /// Games currently launched by this platform's client (image names).
+    /// Discord launches nothing, so it is always empty there.
+    pub fn running_games(self) -> Vec<String> {
+        match self {
+            Platform::Steam => steam::running_games(),
+            Platform::Epic => epic::running_games(),
+            Platform::Discord => Vec::new(),
+        }
+    }
+
+    /// Accounts found in the predecessor AccSwitch's store that are not in
+    /// ours yet, as `(uid, name)`. Steam needs no import (Steam itself
+    /// remembers the logins).
+    pub fn importable(self) -> Vec<(String, String)> {
+        match self {
+            Platform::Steam => Vec::new(),
+            Platform::Epic => epic::importable(),
+            Platform::Discord => discord::importable(),
+        }
+    }
+
+    /// Copy the importable AccSwitch snapshots into our store; returns the
+    /// names imported.
+    pub fn import_from_accswitch(self) -> Result<Vec<String>, EngineError> {
+        match self {
+            Platform::Steam => Ok(Vec::new()),
+            Platform::Epic => epic::import_from_accswitch(),
+            Platform::Discord => discord::import_from_accswitch(),
+        }
+    }
+
     pub fn delete_backup(self, backup: &Path) -> Result<(), EngineError> {
         match self {
             Platform::Steam => Err(EngineError::Other("Steam has no session backups".into())),

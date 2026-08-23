@@ -39,6 +39,18 @@ pub enum Action {
     /// Put a safety backup back as the live session.
     RestoreBackup(Platform, Backup),
     DeleteBackup(Platform, Backup),
+    /// Copy AccSwitch's snapshots into our store: `(platform, [names])`.
+    Import(Vec<(Platform, Vec<String>)>),
+}
+
+impl Action {
+    /// The client this action closes, if any.
+    pub fn platform(&self) -> Option<Platform> {
+        match self {
+            Action::Switch(p, _) | Action::AddNew(p) | Action::RestoreBackup(p, _) => Some(*p),
+            Action::Remove(..) | Action::DeleteBackup(..) | Action::Import(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +89,8 @@ pub struct App {
     pub scanning: bool,
     /// Reopen the backup browser for this platform when the running op finishes.
     reopen_backups: Option<Platform>,
+    /// Games found running under the client of the action being confirmed.
+    pub games_running: Vec<String>,
     quit: bool,
     first_scan: bool,
     last_poll: Instant,
@@ -100,6 +114,7 @@ impl App {
             sel: [0; 3],
             scanning: false,
             reopen_backups: None,
+            games_running: Vec::new(),
             quit: false,
             first_scan: true,
             last_poll: Instant::now(),
@@ -229,7 +244,7 @@ impl App {
         let name = match &action {
             Action::Switch(_, a) | Action::Remove(_, a) => self.display_name(a),
             Action::RestoreBackup(_, b) | Action::DeleteBackup(_, b) => b.when.clone(),
-            Action::AddNew(_) => String::new(),
+            Action::AddNew(_) | Action::Import(_) => String::new(),
         };
         let title = match &action {
             Action::Switch(p, _) => format!("Switching {} to {name}…", p.label()),
@@ -237,7 +252,9 @@ impl App {
             Action::AddNew(p) => format!("Signing out of {}…", p.label()),
             Action::RestoreBackup(p, _) => format!("Restoring the {} backup from {name}…", p.label()),
             Action::DeleteBackup(p, _) => format!("Deleting the {} backup from {name}…", p.label()),
+            Action::Import(_) => "Importing accounts from AccSwitch…".to_string(),
         };
+        self.games_running.clear();
         logger::log(format!("action: {title}"));
         self.modal = Modal::Busy(title);
         let tx = self.tx.clone();
@@ -258,6 +275,21 @@ impl App {
                 }),
                 Action::DeleteBackup(p, b) => {
                     p.delete_backup(&b.path).map(|_| format!("{} backup from {name} deleted", p.label()))
+                }
+                Action::Import(plan) => {
+                    let mut total = 0;
+                    let mut err = None;
+                    for (p, _) in plan {
+                        match p.import_from_accswitch() {
+                            Ok(names) => total += names.len(),
+                            Err(e) => err = Some(format!("{}: {e}", p.label())),
+                        }
+                    }
+                    match err {
+                        Some(e) if total == 0 => Err(crate::engine::EngineError::Other(e)),
+                        Some(e) => Ok(format!("imported {total} account(s) from AccSwitch; {e}")),
+                        None => Ok(format!("imported {total} account(s) from AccSwitch (copied, AccSwitch's store is untouched)")),
+                    }
                 }
             };
             let _ = tx.send(AppEvent::OpDone(r.map_err(|e| e.to_string())));
@@ -299,6 +331,19 @@ impl App {
                     self.first_scan = false;
                     if let Some(i) = self.platforms.iter().position(|s| s.installed) {
                         self.tab = i;
+                    }
+                    // Once: offer to bring over AccSwitch's accounts when we have none.
+                    let ours_empty = Platform::ALL
+                        .iter()
+                        .zip(&self.platforms)
+                        .all(|(p, s)| !p.needs_save() || s.accounts.is_empty());
+                    if !self.cfg.import_prompted && ours_empty && matches!(self.modal, Modal::None) {
+                        let plan = self.import_plan();
+                        if !plan.is_empty() {
+                            self.cfg.import_prompted = true;
+                            self.save_cfg();
+                            self.modal = Modal::Confirm(Action::Import(plan));
+                        }
                     }
                 }
             }
@@ -349,6 +394,7 @@ impl App {
                 }
                 KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('q') => {
                     // Backup actions back out to the browser, not the main screen.
+                    self.games_running.clear();
                     match action {
                         Action::RestoreBackup(p, _) | Action::DeleteBackup(p, _) => {
                             let p = *p;
@@ -366,7 +412,8 @@ impl App {
                     KeyCode::Up | KeyCode::Char('k') if n > 0 => *sel = (*sel + n - 1) % n,
                     KeyCode::Down | KeyCode::Char('j') if n > 0 => *sel = (*sel + 1) % n,
                     KeyCode::Enter if n > 0 => {
-                        self.modal = Modal::Confirm(Action::RestoreBackup(*platform, items[*sel].clone()));
+                        let action = Action::RestoreBackup(*platform, items[*sel].clone());
+                        self.confirm(action);
                     }
                     KeyCode::Char('x') | KeyCode::Delete if n > 0 => {
                         self.modal = Modal::Confirm(Action::DeleteBackup(*platform, items[*sel].clone()));
@@ -466,12 +513,31 @@ impl App {
                 if !self.state().installed {
                     self.set_status(format!("{} is not installed", p.label()), true);
                 } else {
-                    self.modal = Modal::Confirm(Action::AddNew(p));
+                    self.confirm(Action::AddNew(p));
                 }
             }
             (KeyCode::Char('x'), _) | (KeyCode::Delete, _) => {
                 if let Some(a) = self.selected().cloned() {
                     self.modal = Modal::Confirm(Action::Remove(self.platform(), a));
+                }
+            }
+            (KeyCode::Char('g'), _) => {
+                self.cfg.warn_game_running = !self.cfg.warn_game_running;
+                self.save_cfg();
+                let s = if self.cfg.warn_game_running { "on" } else { "off" };
+                self.set_status(format!("warn when a game is running before a switch: {s}"), false);
+            }
+            (KeyCode::Char('m'), _) => {
+                let plan = self.import_plan();
+                if plan.is_empty() {
+                    let msg = if Platform::ALL.iter().any(|p| crate::account_block::accswitch_platform_dir(p.key()).is_some()) {
+                        "nothing to import — every AccSwitch account is already here"
+                    } else {
+                        "no AccSwitch store found under %APPDATA%\\AccSwitch"
+                    };
+                    self.set_status(msg, false);
+                } else {
+                    self.modal = Modal::Confirm(Action::Import(plan));
                 }
             }
             (KeyCode::Char('b'), _) => {
@@ -517,10 +583,33 @@ impl App {
         }
         let action = Action::Switch(p, a);
         if self.state().running {
-            self.modal = Modal::Confirm(action);
+            self.confirm(action);
         } else {
             self.run_action(action);
         }
+    }
+
+    /// Open the confirm modal for an action that closes a client, first
+    /// looking for games that client has running (when the guard is on).
+    fn confirm(&mut self, action: Action) {
+        self.games_running = match action.platform() {
+            Some(p) if self.cfg.warn_game_running => p.running_games(),
+            _ => Vec::new(),
+        };
+        if !self.games_running.is_empty() {
+            logger::log(format!("games running under {}: {}", action.platform().map(|p| p.label()).unwrap_or(""), self.games_running.join(", ")));
+        }
+        self.modal = Modal::Confirm(action);
+    }
+
+    /// What `m` would import, per platform, in `Platform::ALL` order.
+    fn import_plan(&self) -> Vec<(Platform, Vec<String>)> {
+        Platform::ALL
+            .iter()
+            .filter(|p| p.needs_save())
+            .map(|p| (*p, p.importable().into_iter().map(|(_, name)| name).collect::<Vec<_>>()))
+            .filter(|(_, names)| !names.is_empty())
+            .collect()
     }
 
     fn save_cfg(&mut self) {

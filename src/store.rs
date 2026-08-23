@@ -17,6 +17,12 @@ pub struct Config {
     /// Relaunch the client after swapping its session.
     #[serde(default = "yes")]
     pub relaunch_after_switch: bool,
+    /// Warn before a switch when a game launched by that client is running.
+    #[serde(default = "yes")]
+    pub warn_game_running: bool,
+    /// The first-run "import from AccSwitch?" prompt has been shown once.
+    #[serde(default)]
+    pub import_prompted: bool,
     /// Display-name overrides keyed by `"<platform>:<id>"`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub labels: BTreeMap<String, String>,
@@ -28,7 +34,13 @@ fn yes() -> bool {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { core: CoreSettings::default(), relaunch_after_switch: true, labels: BTreeMap::new() }
+        Config {
+            core: CoreSettings::default(),
+            relaunch_after_switch: true,
+            warn_game_running: true,
+            import_prompted: false,
+            labels: BTreeMap::new(),
+        }
     }
 }
 

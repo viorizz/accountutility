@@ -86,10 +86,105 @@ fn sanitize_name(name: &str) -> String {
             _ => out.push(c),
         }
     }
-    if out.is_empty() {
-        out.push('_');
+    // Windows drops trailing dots/spaces from folder names; do it explicitly so
+    // the cache path we compute is the one that actually exists on disk.
+    let trimmed = out.trim_end_matches(['.', ' ']).to_string();
+    if trimmed.is_empty() {
+        return "_".to_string();
     }
-    out
+    trimmed
+}
+
+// ---------- per-snapshot metadata ----------
+
+#[derive(Serialize, Deserialize, Default)]
+struct Meta {
+    /// Unix seconds of the last save or switch to this snapshot.
+    last_used: i64,
+}
+
+fn meta_path(key: &str, name: &str) -> PathBuf {
+    cache_root(key, name).join("meta.json")
+}
+
+/// Record "now" as the last time this snapshot was saved or switched to.
+fn touch_meta(key: &str, name: &str) {
+    let m = Meta { last_used: chrono::Local::now().timestamp() };
+    if let Ok(json) = serde_json::to_vec_pretty(&m) {
+        let _ = fs::write(meta_path(key, name), json);
+    }
+}
+
+/// Human `YYYY-MM-DD HH:MM` of the snapshot's last save/switch, or empty.
+/// Snapshots without `meta.json` (imported from AccSwitch, or saved before
+/// it existed) fall back to the newest file in the snapshot — `fs::copy`
+/// keeps last-write times on Windows, so imports show when they were saved.
+pub fn last_used(key: &str, name: &str) -> String {
+    let from_meta = fs::read(meta_path(key, name))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Meta>(&b).ok())
+        .and_then(|m| chrono::DateTime::from_timestamp(m.last_used, 0))
+        .map(|d| d.with_timezone(&chrono::Local));
+    let when = from_meta.or_else(|| {
+        fs::read_dir(cache_root(key, name))
+            .ok()?
+            .flatten()
+            .filter_map(|e| e.metadata().ok()?.modified().ok())
+            .max()
+            .map(chrono::DateTime::<chrono::Local>::from)
+    });
+    when.map(|d| d.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
+}
+
+// ---------- import from AccSwitch ----------
+
+/// AccSwitch (the predecessor) kept the very same layout under
+/// `%APPDATA%\AccSwitch\platforms\<key>\` — `ids.json` + one folder per
+/// account. Importing copies (never moves) what is not already known.
+pub fn accswitch_platform_dir(key: &str) -> Option<PathBuf> {
+    let base = std::env::var_os("APPDATA")?;
+    let dir = PathBuf::from(base).join("AccSwitch").join("platforms").join(key);
+    dir.is_dir().then_some(dir)
+}
+
+/// `(uid, name)` pairs in AccSwitch's store that we do not have yet.
+pub fn importable(key: &str) -> Vec<(String, String)> {
+    let Some(dir) = accswitch_platform_dir(key) else { return Vec::new() };
+    let theirs: BTreeMap<String, String> = fs::read(dir.join("ids.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    let ours = read_ids(key);
+    theirs
+        .into_iter()
+        .filter(|(uid, name)| !ours.contains_key(uid) && dir.join(sanitize_name(name)).is_dir())
+        .collect()
+}
+
+/// Copy every importable AccSwitch snapshot into our store. Returns the names
+/// imported. Existing accounts (same uid) are left untouched.
+pub fn import_from_accswitch(key: &str) -> Result<Vec<String>, EngineError> {
+    let todo = importable(key);
+    if todo.is_empty() {
+        return Ok(Vec::new());
+    }
+    let dir = accswitch_platform_dir(key).ok_or_else(|| EngineError::NotFound("AccSwitch store".into()))?;
+    let mut ids = read_ids(key);
+    let mut done = Vec::new();
+    for (uid, name) in todo {
+        let dest = cache_root(key, &name);
+        if dest.is_dir() {
+            // A folder with that name but another uid: do not clobber it.
+            utility_core::logger::log(format!("{key}: import skipped {name} — {} already exists", dest.display()));
+            continue;
+        }
+        copy_dir(&dir.join(sanitize_name(&name)), &dest)?;
+        ids.insert(uid, name.clone());
+        done.push(name);
+    }
+    write_ids(key, &ids)?;
+    utility_core::logger::log(format!("{key}: imported {} account(s) from AccSwitch: {}", done.len(), done.join(", ")));
+    Ok(done)
 }
 
 // ---------- file helpers ----------
@@ -155,6 +250,7 @@ where
     let mut ids = read_ids(spec.key);
     ids.insert(uid.clone(), account_name.to_string());
     write_ids(spec.key, &ids)?;
+    touch_meta(spec.key, account_name);
 
     Ok(uid)
 }
@@ -484,6 +580,7 @@ where
         .cloned()
         .ok_or_else(|| EngineError::NotFound(format!("account id: {}", target_uid)))?;
     restore(spec, &target_name)?;
+    touch_meta(spec.key, &target_name);
 
     if relaunch {
         engine::launch_with_args(&spec.exe, &spec.launch_args)?;
@@ -531,5 +628,7 @@ mod tests {
     fn sanitize_names() {
         assert_eq!(sanitize_name("  my:acc/ount? "), "my_acc_ount_");
         assert_eq!(sanitize_name(""), "_");
+        assert_eq!(sanitize_name("Rizzzyyy."), "Rizzzyyy");
+        assert_eq!(sanitize_name("..."), "_");
     }
 }

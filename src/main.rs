@@ -32,6 +32,11 @@ fn main() -> anyhow::Result<()> {
         return list();
     }
 
+    // `accountutility --import` — copy AccSwitch's accounts into our store, non-interactively.
+    if std::env::args().any(|a| a == "--import") {
+        return import();
+    }
+
     let cfg: store::Config = utility_core::config::load();
 
     // `accountutility --snapshot` — print one rendered frame and exit (layout checks).
@@ -67,7 +72,12 @@ fn list() -> anyhow::Result<()> {
             println!("{:<11} not installed", p.label());
             continue;
         }
-        let running = if p.is_running() { "running" } else { "closed" };
+        let running = if p.is_running() {
+            let games = p.running_games();
+            if games.is_empty() { "running".to_string() } else { format!("running, game: {}", games.join(", ")) }
+        } else {
+            "closed".to_string()
+        };
         match p.list() {
             Ok(accounts) => {
                 println!("{:<11} {running}, {} account(s)", p.label(), accounts.len());
@@ -79,5 +89,18 @@ fn list() -> anyhow::Result<()> {
             Err(e) => println!("{:<11} {running}, error: {e}", p.label()),
         }
     }
+    Ok(())
+}
+
+fn import() -> anyhow::Result<()> {
+    let mut total = 0;
+    for p in platforms::Platform::ALL.into_iter().filter(|p| p.needs_save()) {
+        let names = p.import_from_accswitch()?;
+        for n in &names {
+            println!("{:<11} imported {n}", p.label());
+        }
+        total += names.len();
+    }
+    println!("{total} account(s) imported from AccSwitch (copied; its store is untouched)");
     Ok(())
 }

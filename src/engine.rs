@@ -84,6 +84,47 @@ pub fn wait_until_none(names: &[&str], timeout: Duration) -> bool {
     matching_pids(names).is_empty()
 }
 
+/// One snapshot row: (pid, parent pid, image name).
+fn process_table() -> Vec<(u32, u32, String)> {
+    let mut rows = Vec::new();
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return rows;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        if Process32FirstW(snap, &mut entry) != 0 {
+            loop {
+                rows.push((entry.th32ProcessID, entry.th32ParentProcessID, utf16_to_string(&entry.szExeFile)));
+                if Process32NextW(snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+    }
+    rows
+}
+
+/// Image names of the processes whose parent is one of `parents` (by image
+/// name, case-insensitive), minus `ignore` and the parents themselves. This is
+/// how a launcher's running games show up: Steam and the Epic launcher spawn
+/// them as direct children. Sorted, de-duplicated.
+pub fn children_of(parents: &[&str], ignore: &[&str]) -> Vec<String> {
+    let table = process_table();
+    let is_in = |name: &str, set: &[&str]| set.iter().any(|t| name.eq_ignore_ascii_case(t));
+    let parent_pids: Vec<u32> = table.iter().filter(|(_, _, n)| is_in(n, parents)).map(|(pid, _, _)| *pid).collect();
+    let mut out: Vec<String> = table
+        .iter()
+        .filter(|(_, ppid, n)| parent_pids.contains(ppid) && !is_in(n, parents) && !is_in(n, ignore))
+        .map(|(_, _, n)| n.clone())
+        .collect();
+    out.sort_by_key(|n| n.to_ascii_lowercase());
+    out.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    out
+}
+
 fn matching_pids(names: &[&str]) -> Vec<u32> {
     let targets: Vec<String> = names.iter().map(|n| n.to_ascii_lowercase()).collect();
     let mut pids = Vec::new();

@@ -101,7 +101,7 @@ pub fn list_accounts() -> Result<Vec<Account>, EngineError> {
             name: name.clone(),
             account_name: String::new(),
             current: !cur.is_empty() && uid.eq_ignore_ascii_case(&cur),
-            last_used: String::new(),
+            last_used: account_block::last_used(KEY, name),
             platform: "discord",
         })
         .collect();
@@ -184,4 +184,13 @@ pub fn restore_backup(backup: &std::path::Path, relaunch: bool) -> Result<(), En
 
 pub fn delete_backup(backup: &std::path::Path) -> Result<(), EngineError> {
     account_block::delete_backup(KEY, backup)
+}
+
+/// Accounts AccSwitch knows that we do not (see `account_block::importable`).
+pub fn importable() -> Vec<(String, String)> {
+    account_block::importable(KEY)
+}
+
+pub fn import_from_accswitch() -> Result<Vec<String>, EngineError> {
+    account_block::import_from_accswitch(KEY)
 }

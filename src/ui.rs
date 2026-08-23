@@ -18,10 +18,9 @@ const HINTS: &[Hint] = &[
     ("⏎/1-9", "switch"),
     ("s", "save"),
     ("a", "add"),
-    ("l", "rename"),
     ("x", "forget"),
-    ("t", "relaunch"),
     ("b", "backups"),
+    ("m", "import"),
     ("?", "help"),
     ("q", "quit"),
 ];
@@ -116,7 +115,12 @@ fn draw_platforms(f: &mut Frame, area: Rect, app: &App) {
                 Span::styled("○ ", Style::new().fg(THEME.dim)),
                 THEME.dim("missing"),
             ]),
-            Line::from(vec![THEME.dim(" relaunch after switch: "), THEME.key(relaunch)]),
+            Line::from(vec![
+                THEME.dim(" relaunch: "),
+                THEME.key(relaunch),
+                THEME.dim("  game guard: "),
+                THEME.key(if app.cfg.warn_game_running { "on" } else { "off" }),
+            ]),
             Line::from(THEME.dim(" no credentials are stored")),
         ];
         f.render_widget(Paragraph::new(lines), legend);
@@ -232,7 +236,7 @@ fn draw_accounts(f: &mut Frame, area: Rect, app: &App) {
 // ---------- modals ----------
 
 fn draw_help(f: &mut Frame, area: Rect) {
-    let inner = modal_block(f, area, 72, 23, "Help", THEME.accent);
+    let inner = modal_block(f, area, 72, 25, "Help", THEME.accent);
     let row = |k: &str, t: &str| Line::from(vec![THEME.key(format!("{k:>8}")), THEME.dim(format!("  {t}"))]);
     let lines = vec![
         row("←→ Tab", "choose platform (Steam · Epic Games · Discord)"),
@@ -244,6 +248,8 @@ fn draw_help(f: &mut Frame, area: Rect) {
         row("x / Del", "forget the account here — never touches the platform's servers"),
         row("t", "toggle relaunching the client after a switch"),
         row("b", "browse the safety backups of the live session; ⏎ restores one, x deletes it"),
+        row("m", "import accounts from AccSwitch's store (copied, never moved)"),
+        row("g", "toggle the warning when a game is running before a switch"),
         row("r", "rescan"),
         row("Shift+U", "check for / install an update"),
         row("c", "copy the session log to the clipboard"),
@@ -320,6 +326,21 @@ fn draw_confirm(f: &mut Frame, area: Rect, app: &App, action: &Action) {
                 Line::from(THEME.dim("Only the backup folder is removed; the live session and saved accounts stay.")),
             ],
         ),
+        Action::Import(plan) => {
+            let mut v = vec![
+                Line::from(THEME.dim("Copy these accounts from AccSwitch into Account Utility?")),
+                Line::from(""),
+            ];
+            for (p, names) in plan {
+                v.push(Line::from(vec![
+                    Span::styled(format!("{:<12}", p.label()), Style::new().fg(THEME.text).bold()),
+                    Span::styled(names.join(", "), Style::new().fg(THEME.text)),
+                ]));
+            }
+            v.push(Line::from(""));
+            v.push(Line::from(THEME.dim("AccSwitch's own store is left untouched; m re-imports later.")));
+            ("Import from AccSwitch".to_string(), THEME.accent, v)
+        }
         Action::AddNew(p) => {
             let mut v = vec![
                 Line::from(vec![THEME.dim("Sign out of "), Span::styled(p.client(), Style::new().fg(THEME.text).bold()), THEME.dim("?")]),
@@ -341,8 +362,17 @@ fn draw_confirm(f: &mut Frame, area: Rect, app: &App, action: &Action) {
             (format!("Add {} account", p.label()), THEME.warn, v)
         }
     };
-    let inner = modal_block(f, area, 66, 11, &title, color);
     let mut lines = lines;
+    if !app.games_running.is_empty() {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            format!("A game is running: {}", app.games_running.join(", ")),
+            Style::new().fg(THEME.err).bold(),
+        )));
+        lines.push(Line::from(THEME.dim("Closing the client will kill it — unsaved progress is lost.")));
+    }
+    let height = (lines.len() as u16 + 5).max(11);
+    let inner = modal_block(f, area, 66, height, &title, color);
     lines.push(Line::from(""));
     lines.push(Line::from(vec![THEME.key("Enter"), THEME.dim(" confirm   "), THEME.key("Esc"), THEME.dim(" cancel")]));
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);

@@ -70,6 +70,24 @@ fn current_uid() -> String {
         .to_string()
 }
 
+/// The launcher's own child processes that are not games.
+const HELPERS: &[&str] = &[
+    "EpicWebHelper.exe",
+    "EpicOnlineServicesHost.exe",
+    "EpicOnlineServicesUserHelper.exe",
+    "EpicOnlineServicesUIHelper.exe",
+    "EpicGamesLauncher.exe",
+    "CrashReportClient.exe",
+    "UnrealCEFSubProcess.exe",
+    "EOSOverlayRenderer-Win64-Shipping.exe",
+    "EpicOnlineServices.exe",
+];
+
+/// Image names of games currently launched by the Epic launcher.
+pub fn running_games() -> Vec<String> {
+    engine::children_of(KILL, HELPERS)
+}
+
 pub fn installed() -> bool {
     exe_path().is_some()
 }
@@ -88,7 +106,7 @@ pub fn list_accounts() -> Result<Vec<Account>, EngineError> {
             name: name.clone(),
             account_name: String::new(),
             current: !cur.is_empty() && uid.eq_ignore_ascii_case(&cur),
-            last_used: String::new(),
+            last_used: account_block::last_used(KEY, name),
             platform: "epic",
         })
         .collect();
@@ -162,4 +180,13 @@ pub fn restore_backup(backup: &std::path::Path, relaunch: bool) -> Result<(), En
 
 pub fn delete_backup(backup: &std::path::Path) -> Result<(), EngineError> {
     account_block::delete_backup(KEY, backup)
+}
+
+/// Accounts AccSwitch knows that we do not (see `account_block::importable`).
+pub fn importable() -> Vec<(String, String)> {
+    account_block::importable(KEY)
+}
+
+pub fn import_from_accswitch() -> Result<Vec<String>, EngineError> {
+    account_block::import_from_accswitch(KEY)
 }

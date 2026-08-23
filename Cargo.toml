@@ -1,6 +1,6 @@
 [package]
 name = "accountutility"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "A terminal account switcher for Windows: swap Steam, Epic Games and Discord sessions in seconds, no credentials stored."
 license = "MIT"

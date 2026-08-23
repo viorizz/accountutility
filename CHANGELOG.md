@@ -3,6 +3,17 @@
 Every release needs a `## vX.Y.Z` section here — the release workflow
 extracts it as the GitHub release notes and fails without one.
 
+## v0.2.0
+
+Toward MVP: bring over AccSwitch's accounts, don't kill a running game by accident, and show when a snapshot was last used.
+
+- **Import from AccSwitch** (`m`, and `accountutility --import`): accounts in `%APPDATA%\AccSwitch\platforms\<key>` that Account Utility does not know yet are copied (never moved; AccSwitch's store stays as is) into our store, `ids.json` merged by account id. On the first launch with an empty Epic/Discord store and an AccSwitch store present, the import is offered once.
+- **Game-running guard**: before a switch, sign-out or backup restore closes Steam or the Epic launcher, the confirm modal lists any game that client has running (direct child processes, launcher helpers filtered out) and warns that closing the client kills it. `g` toggles the guard (persisted as `warn_game_running`). `--list` shows running games too.
+- **Last used** for Epic / Discord snapshots: a `meta.json` sidecar is written on every save and switch and shown like Steam's timestamps; snapshots without one (imports) show the newest file's time instead.
+- Snapshot folder names drop trailing dots/spaces explicitly (Windows does it silently), so an account called `Name.` resolves to the folder that really exists.
+- Footer hints trimmed to fit 110 columns (`l` rename and `t` relaunch stay in `?`).
+- Tested on the author's machine: Steam live switch verified; **Epic and Discord switching has not been exercised live yet** — only the import, listing and snapshot paths.
+
 ## v0.1.0
 
 First release — the TUI port of [accswitch](https://github.com/viorizz/accswitch) on [utility-core](https://github.com/viorizz/utility-core).
