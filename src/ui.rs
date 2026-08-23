@@ -28,6 +28,13 @@ pub const HINTS: &[Hint] = &[
 /// The `?` overlay: every footer hint plus the keys that did not fit there.
 pub fn help() -> Help {
     Help::from_hints(HINTS)
+        .relabel("←→", "choose platform (Steam · Epic Games · Discord)")
+        .relabel("⏎/1-9", "switch to it — the client is closed first if it is running")
+        .relabel("s", "save the live Epic / Discord session under a name")
+        .relabel("a", "sign out so you can log into another account (then s to save it)")
+        .relabel("x", "forget the account here — never touches the platform's servers")
+        .relabel("b", "browse the safety backups of the live session; ⏎ restores, x deletes")
+        .relabel("m", "import accounts from AccSwitch's store (copied, never moved)")
         .row("l", "rename (display label only)")
         .row("t", "toggle relaunching the client after a switch")
         .row("g", "toggle the warning when a game is running before a switch")

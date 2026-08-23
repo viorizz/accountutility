@@ -737,7 +737,7 @@ version = "1.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c4db69cba1110affc0e9f7bcd48bbf87b3f4fc7c61fc9155afd4c469eb3d6c1b"
 dependencies = [
- "errno 0.3.14",
+ "errno 0.2.8",
  "libc",
 ]
 
@@ -872,8 +872,8 @@ checksum = "1fc81956842c57dac11422a97c3b8195a1ff727f06e85c84ed2e8aa277c9a0fd"
 
 [[package]]
 name = "utility-core"
-version = "0.2.0"
-source = "git+https://github.com/viorizz/utility-core?tag=v0.2.0#1b7cba884fd7515ba7d8196205cac3be2152ba51"
+version = "0.2.1"
+source = "git+https://github.com/viorizz/utility-core?tag=v0.2.1#754b8755e664812ca82c44fb18b0836f148c07e7"
 dependencies = [
  "base64",
  "chrono",

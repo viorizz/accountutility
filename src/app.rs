@@ -601,6 +601,15 @@ mod tests {
     }
 
     #[test]
+    fn help_overlay_shows_long_labels() {
+        let mut app = app();
+        shell::handle_key(&mut app, key('?'));
+        let frame = shell::snapshot(&mut app, 110, 36, Duration::ZERO).unwrap();
+        assert!(frame.contains("closed first if it is running"));
+        assert!(frame.contains("rename (display label only)"));
+    }
+
+    #[test]
     fn g_toggles_the_game_guard_and_reports() {
         let mut app = app();
         assert!(app.cfg.warn_game_running);
