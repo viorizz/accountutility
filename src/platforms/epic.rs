@@ -145,3 +145,21 @@ pub fn add_new(relaunch: bool) -> Result<(), EngineError> {
         .into_owned();
     account_block::add_new(&spec(&exe), relaunch)
 }
+
+/// Safety backups of the live Epic session, newest first.
+pub fn list_backups() -> Vec<account_block::Backup> {
+    account_block::list_backups(KEY)
+}
+
+/// Put a safety backup back as the live session (see `account_block::restore_backup`).
+pub fn restore_backup(backup: &std::path::Path, relaunch: bool) -> Result<(), EngineError> {
+    let exe = exe_path()
+        .ok_or_else(|| EngineError::NotFound("Epic install".into()))?
+        .to_string_lossy()
+        .into_owned();
+    account_block::restore_backup(&spec(&exe), backup, relaunch)
+}
+
+pub fn delete_backup(backup: &std::path::Path) -> Result<(), EngineError> {
+    account_block::delete_backup(KEY, backup)
+}

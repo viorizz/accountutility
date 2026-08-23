@@ -263,6 +263,103 @@ pub fn backup_live(spec: &Spec) -> Result<Option<PathBuf>, EngineError> {
     Ok(Some(dest))
 }
 
+/// One safety backup of a live session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Backup {
+    pub path: PathBuf,
+    /// Folder name, `YYYYMMDD-HHMMSS`.
+    pub stamp: String,
+    /// `YYYY-MM-DD HH:MM:SS` derived from the stamp.
+    pub when: String,
+    /// Total bytes of the copied files.
+    pub size: u64,
+}
+
+/// Safety backups for a platform, newest first.
+pub fn list_backups(key: &str) -> Vec<Backup> {
+    let mut out: Vec<Backup> = match fs::read_dir(backup_dir(key)) {
+        Ok(entries) => entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .filter_map(|path| {
+                let stamp = path.file_name()?.to_string_lossy().into_owned();
+                let when = format_stamp(&stamp)?;
+                let size = dir_size(&path);
+                Some(Backup { path, stamp, when, size })
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    out.sort_by(|a, b| b.stamp.cmp(&a.stamp));
+    out
+}
+
+/// `20260823-141500` → `2026-08-23 14:15:00`; `None` for anything that is not
+/// one of our stamps (stray folders are ignored rather than offered).
+fn format_stamp(stamp: &str) -> Option<String> {
+    let b = stamp.as_bytes();
+    if b.len() != 15 || b[8] != b'-' || !b[..8].iter().chain(&b[9..]).all(u8::is_ascii_digit) {
+        return None;
+    }
+    Some(format!(
+        "{}-{}-{} {}:{}:{}",
+        &stamp[0..4],
+        &stamp[4..6],
+        &stamp[6..8],
+        &stamp[9..11],
+        &stamp[11..13],
+        &stamp[13..15]
+    ))
+}
+
+fn dir_size(p: &Path) -> u64 {
+    let mut total = 0;
+    if let Ok(entries) = fs::read_dir(p) {
+        for e in entries.flatten() {
+            match e.metadata() {
+                Ok(m) if m.is_dir() => total += dir_size(&e.path()),
+                Ok(m) => total += m.len(),
+                Err(_) => {}
+            }
+        }
+    }
+    total
+}
+
+/// Put a safety backup back as the live session: close the client, back up
+/// what is live right now (so this is itself undoable), wipe, copy the backup
+/// in, optionally relaunch. The backup folder is kept.
+pub fn restore_backup(spec: &Spec, backup: &Path, relaunch: bool) -> Result<(), EngineError> {
+    if !backup.is_dir() {
+        return Err(EngineError::NotFound(format!("backup: {}", backup.display())));
+    }
+    // Only ever restore from our own backup folder.
+    let root = backup_dir(spec.key);
+    if backup.parent() != Some(root.as_path()) {
+        return Err(EngineError::Other(format!("{} is not under {}", backup.display(), root.display())));
+    }
+    engine::kill_by_names(spec.kill_names)?;
+    engine::wait_until_none(spec.kill_names, Duration::from_secs(15));
+    backup_live(spec)?;
+    clear_session(spec)?;
+    restore_from(spec, backup)?;
+    utility_core::logger::log(format!("{}: restored live session from {}", spec.key, backup.display()));
+    if relaunch {
+        engine::launch_with_args(&spec.exe, &spec.launch_args)?;
+    }
+    Ok(())
+}
+
+/// Delete one safety backup folder.
+pub fn delete_backup(key: &str, backup: &Path) -> Result<(), EngineError> {
+    let root = backup_dir(key);
+    if backup.parent() != Some(root.as_path()) {
+        return Err(EngineError::Other(format!("{} is not under {}", backup.display(), root.display())));
+    }
+    fs::remove_dir_all(backup).map_err(EngineError::Io)
+}
+
 // ---------- restore (login) ----------
 
 fn restore(spec: &Spec, account_name: &str) -> Result<(), EngineError> {
@@ -270,7 +367,13 @@ fn restore(spec: &Spec, account_name: &str) -> Result<(), EngineError> {
     if !src.is_dir() {
         return Err(EngineError::NotFound(format!("account cache: {}", src.display())));
     }
+    restore_from(spec, &src)
+}
 
+/// Copy every login item from a snapshot directory (an account cache or a
+/// safety backup — both are written by [`snapshot_to`]) back to the live
+/// locations, and write its `reg.json` cells back to the registry.
+fn restore_from(spec: &Spec, src: &Path) -> Result<(), EngineError> {
     let reg_dump: RegDump = match fs::read(src.join("reg.json")) {
         Ok(b) => serde_json::from_slice(&b).unwrap_or_default(),
         Err(_) => RegDump::default(),
@@ -410,4 +513,23 @@ pub fn add_new(spec: &Spec, relaunch: bool) -> Result<(), EngineError> {
         engine::launch_with_args(&spec.exe, &spec.launch_args)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stamp_formatting() {
+        assert_eq!(format_stamp("20260823-141500").as_deref(), Some("2026-08-23 14:15:00"));
+        assert_eq!(format_stamp("2026-08-23"), None);
+        assert_eq!(format_stamp("20260823-14150x"), None);
+        assert_eq!(format_stamp("notabackup"), None);
+    }
+
+    #[test]
+    fn sanitize_names() {
+        assert_eq!(sanitize_name("  my:acc/ount? "), "my_acc_ount_");
+        assert_eq!(sanitize_name(""), "_");
+    }
 }

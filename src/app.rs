@@ -5,6 +5,7 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, Ke
 use ratatui::DefaultTerminal;
 use utility_core::{logger, update};
 
+use crate::account_block::Backup;
 use crate::platforms::{Account, Platform};
 use crate::store::Config;
 use crate::ui;
@@ -35,6 +36,9 @@ pub enum Action {
     Switch(Platform, Account),
     Remove(Platform, Account),
     AddNew(Platform),
+    /// Put a safety backup back as the live session.
+    RestoreBackup(Platform, Backup),
+    DeleteBackup(Platform, Backup),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +57,8 @@ pub enum Modal {
     Input { purpose: InputPurpose, id: String, buf: String },
     /// An operation runs in the background; the title says which.
     Busy(String),
+    /// Browser for the safety backups of one platform.
+    Backups { platform: Platform, items: Vec<Backup>, sel: usize },
 }
 
 pub struct App {
@@ -69,6 +75,8 @@ pub struct App {
     /// Selected account per platform.
     pub sel: [usize; 3],
     pub scanning: bool,
+    /// Reopen the backup browser for this platform when the running op finishes.
+    reopen_backups: Option<Platform>,
     quit: bool,
     first_scan: bool,
     last_poll: Instant,
@@ -91,6 +99,7 @@ impl App {
             tab: 0,
             sel: [0; 3],
             scanning: false,
+            reopen_backups: None,
             quit: false,
             first_scan: true,
             last_poll: Instant::now(),
@@ -219,12 +228,15 @@ impl App {
         let relaunch = self.cfg.relaunch_after_switch;
         let name = match &action {
             Action::Switch(_, a) | Action::Remove(_, a) => self.display_name(a),
+            Action::RestoreBackup(_, b) | Action::DeleteBackup(_, b) => b.when.clone(),
             Action::AddNew(_) => String::new(),
         };
         let title = match &action {
             Action::Switch(p, _) => format!("Switching {} to {name}…", p.label()),
             Action::Remove(p, _) => format!("Forgetting {name} on {}…", p.label()),
             Action::AddNew(p) => format!("Signing out of {}…", p.label()),
+            Action::RestoreBackup(p, _) => format!("Restoring the {} backup from {name}…", p.label()),
+            Action::DeleteBackup(p, _) => format!("Deleting the {} backup from {name}…", p.label()),
         };
         logger::log(format!("action: {title}"));
         self.modal = Modal::Busy(title);
@@ -240,6 +252,13 @@ impl App {
                     let tail = if p.needs_save() { ", then press s here to save it" } else { "" };
                     format!("{} signed out — log into the new account{tail}", p.label())
                 }),
+                Action::RestoreBackup(p, b) => p.restore_backup(&b.path, relaunch).map(|_| {
+                    let tail = if relaunch { " and relaunched" } else { "" };
+                    format!("{} session restored from the {name} backup{tail}", p.label())
+                }),
+                Action::DeleteBackup(p, b) => {
+                    p.delete_backup(&b.path).map(|_| format!("{} backup from {name} deleted", p.label()))
+                }
             };
             let _ = tx.send(AppEvent::OpDone(r.map_err(|e| e.to_string())));
         });
@@ -296,6 +315,9 @@ impl App {
                     Ok(msg) => self.set_status(msg, false),
                     Err(e) => self.set_status(e, true),
                 }
+                if let Some(p) = self.reopen_backups.take() {
+                    self.open_backups(p);
+                }
                 self.rescan();
             }
         }
@@ -320,11 +342,38 @@ impl App {
             Modal::Confirm(action) => match k.code {
                 KeyCode::Enter | KeyCode::Char('y') => {
                     let action = action.clone();
+                    if let Action::DeleteBackup(p, _) = &action {
+                        self.reopen_backups = Some(*p);
+                    }
                     self.run_action(action);
                 }
-                KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('q') => self.modal = Modal::None,
+                KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('q') => {
+                    // Backup actions back out to the browser, not the main screen.
+                    match action {
+                        Action::RestoreBackup(p, _) | Action::DeleteBackup(p, _) => {
+                            let p = *p;
+                            self.open_backups(p);
+                        }
+                        _ => self.modal = Modal::None,
+                    }
+                }
                 _ => {}
             },
+            Modal::Backups { platform, items, sel } => {
+                let n = items.len();
+                match k.code {
+                    KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('b') => self.modal = Modal::None,
+                    KeyCode::Up | KeyCode::Char('k') if n > 0 => *sel = (*sel + n - 1) % n,
+                    KeyCode::Down | KeyCode::Char('j') if n > 0 => *sel = (*sel + 1) % n,
+                    KeyCode::Enter if n > 0 => {
+                        self.modal = Modal::Confirm(Action::RestoreBackup(*platform, items[*sel].clone()));
+                    }
+                    KeyCode::Char('x') | KeyCode::Delete if n > 0 => {
+                        self.modal = Modal::Confirm(Action::DeleteBackup(*platform, items[*sel].clone()));
+                    }
+                    _ => {}
+                }
+            }
             Modal::Input { purpose, id, buf } => match k.code {
                 KeyCode::Esc => self.modal = Modal::None,
                 KeyCode::Backspace => {
@@ -425,6 +474,16 @@ impl App {
                     self.modal = Modal::Confirm(Action::Remove(self.platform(), a));
                 }
             }
+            (KeyCode::Char('b'), _) => {
+                let p = self.platform();
+                if !self.state().installed {
+                    self.set_status(format!("{} is not installed", p.label()), true);
+                } else if !p.needs_save() {
+                    self.set_status("Steam keeps one loginusers.vdf_last next to loginusers.vdf — nothing to browse", false);
+                } else {
+                    self.open_backups(p);
+                }
+            }
             (KeyCode::Char('l'), _) => {
                 if let Some(a) = self.selected().cloned() {
                     let buf = self.cfg.label(a.platform, &a.id).unwrap_or("").to_string();
@@ -433,6 +492,20 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// Open the safety-backup browser for `p` (lists synchronously — it is a
+    /// handful of folders under %APPDATA%). Keeps the cursor if already open.
+    pub fn open_backups(&mut self, p: Platform) {
+        let items = p.list_backups();
+        let sel = match &self.modal {
+            Modal::Backups { platform, sel, .. } if *platform == p => (*sel).min(items.len().saturating_sub(1)),
+            Modal::Confirm(Action::RestoreBackup(_, b) | Action::DeleteBackup(_, b)) => {
+                items.iter().position(|i| i == b).unwrap_or(0)
+            }
+            _ => 0,
+        };
+        self.modal = Modal::Backups { platform: p, items, sel };
     }
 
     fn switch_selected(&mut self) {

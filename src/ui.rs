@@ -21,6 +21,7 @@ const HINTS: &[Hint] = &[
     ("l", "rename"),
     ("x", "forget"),
     ("t", "relaunch"),
+    ("b", "backups"),
     ("?", "help"),
     ("q", "quit"),
 ];
@@ -50,6 +51,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         Modal::Confirm(action) => draw_confirm(f, area, app, action),
         Modal::Input { purpose, buf, .. } => draw_input(f, area, *purpose, buf),
         Modal::Busy(title) => draw_busy(f, area, app, title),
+        Modal::Backups { platform, items, sel } => draw_backups(f, area, *platform, items, *sel),
     }
 }
 
@@ -230,7 +232,7 @@ fn draw_accounts(f: &mut Frame, area: Rect, app: &App) {
 // ---------- modals ----------
 
 fn draw_help(f: &mut Frame, area: Rect) {
-    let inner = modal_block(f, area, 72, 22, "Help", THEME.accent);
+    let inner = modal_block(f, area, 72, 23, "Help", THEME.accent);
     let row = |k: &str, t: &str| Line::from(vec![THEME.key(format!("{k:>8}")), THEME.dim(format!("  {t}"))]);
     let lines = vec![
         row("←→ Tab", "choose platform (Steam · Epic Games · Discord)"),
@@ -241,6 +243,7 @@ fn draw_help(f: &mut Frame, area: Rect) {
         row("l", "rename (display label only)"),
         row("x / Del", "forget the account here — never touches the platform's servers"),
         row("t", "toggle relaunching the client after a switch"),
+        row("b", "browse the safety backups of the live session; ⏎ restores one, x deletes it"),
         row("r", "rescan"),
         row("Shift+U", "check for / install an update"),
         row("c", "copy the session log to the clipboard"),
@@ -288,6 +291,35 @@ fn draw_confirm(f: &mut Frame, area: Rect, app: &App, action: &Action) {
                 ],
             )
         }
+        Action::RestoreBackup(p, b) => {
+            let mut v = vec![
+                Line::from(vec![
+                    THEME.dim("Restore the "),
+                    Span::styled(b.when.clone(), Style::new().fg(THEME.text).bold()),
+                    THEME.dim(" backup as the live session?"),
+                ]),
+                Line::from(""),
+            ];
+            if app.state().running {
+                v.push(Line::from(Span::styled(format!("{} will be closed.", p.client()), Style::new().fg(THEME.warn))));
+            }
+            v.push(Line::from(THEME.dim("What is live right now is backed up first, so this can be undone.")));
+            v.push(Line::from(THEME.dim("The backup folder itself is kept.")));
+            (format!("Restore {} backup", p.label()), THEME.accent, v)
+        }
+        Action::DeleteBackup(p, b) => (
+            format!("Delete {} backup", p.label()),
+            THEME.err,
+            vec![
+                Line::from(vec![
+                    THEME.dim("Delete the "),
+                    Span::styled(b.when.clone(), Style::new().fg(THEME.text).bold()),
+                    THEME.dim(" backup?"),
+                ]),
+                Line::from(""),
+                Line::from(THEME.dim("Only the backup folder is removed; the live session and saved accounts stay.")),
+            ],
+        ),
         Action::AddNew(p) => {
             let mut v = vec![
                 Line::from(vec![THEME.dim("Sign out of "), Span::styled(p.client(), Style::new().fg(THEME.text).bold()), THEME.dim("?")]),
@@ -343,6 +375,88 @@ fn draw_input(f: &mut Frame, area: Rect, purpose: InputPurpose, buf: &str) {
         Line::from(vec![THEME.key("Enter"), THEME.dim(" save   "), THEME.key("Esc"), THEME.dim(" cancel")]),
     ];
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
+fn draw_backups(f: &mut Frame, area: Rect, p: Platform, items: &[crate::account_block::Backup], sel: usize) {
+    let inner = modal_block(f, area, 64, 12, &format!("{} session backups", p.label()), THEME.accent);
+    if items.is_empty() {
+        let lines = vec![
+            Line::from(THEME.dim("No safety backups yet.")),
+            Line::from(""),
+            Line::from(THEME.dim("One is taken automatically before every switch or sign-out")),
+            Line::from(THEME.dim(format!("wipes the live {} session (last 3 kept).", p.client()))),
+            Line::from(""),
+            Line::from(vec![THEME.key("Esc"), THEME.dim(" close")]),
+        ];
+        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+        return;
+    }
+    let rows = Layout::vertical([Constraint::Min(3), Constraint::Length(3)]).split(inner);
+    let list: Vec<ListItem> = items
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            let selected = i == sel;
+            let age = if i == 0 { "  newest" } else { "" };
+            let mut line = Line::from(vec![
+                Span::styled(if selected { " ▸ " } else { "   " }, Style::new().fg(THEME.accent)),
+                Span::styled(
+                    b.when.clone(),
+                    if selected { Style::new().fg(THEME.text).bold() } else { Style::new().fg(THEME.text) },
+                ),
+                Span::styled(format!("  {:>9}", human_size(b.size)), Style::new().fg(THEME.dim)),
+                Span::styled(age, Style::new().fg(THEME.ok)),
+            ]);
+            if selected {
+                line = line.style(Style::new().bg(THEME.sel_bg));
+            }
+            ListItem::new(line)
+        })
+        .collect();
+    let mut state = ListState::default().with_selected(Some(sel));
+    f.render_stateful_widget(List::new(list), rows[0], &mut state);
+
+    let path = items.get(sel).map(|b| b.path.display().to_string()).unwrap_or_default();
+    let foot = vec![
+        Line::from(THEME.dim(fit_left(&path, rows[1].width as usize))),
+        Line::from(""),
+        Line::from(vec![
+            THEME.key("↑↓"),
+            THEME.dim(" select   "),
+            THEME.key("Enter"),
+            THEME.dim(" restore   "),
+            THEME.key("x"),
+            THEME.dim(" delete   "),
+            THEME.key("Esc"),
+            THEME.dim(" close"),
+        ]),
+    ];
+    f.render_widget(Paragraph::new(foot), rows[1]);
+}
+
+/// Like `fit` but keeps the *end* of the string (the part of a path that matters).
+fn fit_left(s: &str, width: usize) -> String {
+    let n = s.chars().count();
+    if n <= width {
+        return s.to_string();
+    }
+    let keep = width.saturating_sub(1);
+    format!("…{}", s.chars().skip(n - keep).collect::<String>())
+}
+
+fn human_size(n: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
+    let mut v = n as f64;
+    let mut u = 0;
+    while v >= 1024.0 && u < UNITS.len() - 1 {
+        v /= 1024.0;
+        u += 1;
+    }
+    if u == 0 {
+        format!("{n} B")
+    } else {
+        format!("{v:.1} {}", UNITS[u])
+    }
 }
 
 fn draw_busy(f: &mut Frame, area: Rect, app: &App, title: &str) {

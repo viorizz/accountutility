@@ -34,7 +34,7 @@ or `winget install viorizz.accountutility` once the package is published.
 Safety:
 
 - the client is closed before its files are touched, and you are asked first when it is running;
-- before any wipe the live session is copied to `%APPDATA%\accountutility\backup\<platform>\<timestamp>` (last 3 kept); Steam's `loginusers.vdf` is copied to `loginusers.vdf_last`;
+- before any wipe the live session is copied to `%APPDATA%\accountutility\backup\<platform>\<timestamp>` (last 3 kept) and `b` browses / restores those backups; Steam's `loginusers.vdf` is copied to `loginusers.vdf_last`;
 - "forget" only deletes the local snapshot / remembered login — it never talks to the platform.
 
 Snapshots live in `%APPDATA%\accountutility\platforms\<platform>\<name>\`.
@@ -51,6 +51,7 @@ Snapshots live in `%APPDATA%\accountutility\platforms\<platform>\<name>\`.
 | `l` | rename (display label only) |
 | `x` / `Del` | forget the account |
 | `t` | toggle relaunching the client after a switch |
+| `b` | browse the safety backups of the live Epic / Discord session — `Enter` restores one, `x` deletes it |
 | `r` | rescan |
 | `Shift+U` | check for / install an update |
 | `c` | copy the session log to the clipboard |

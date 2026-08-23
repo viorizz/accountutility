@@ -6,6 +6,9 @@ pub mod discord;
 pub mod epic;
 pub mod steam;
 
+use std::path::Path;
+
+use crate::account_block::Backup;
 use crate::engine::EngineError;
 
 /// Account descriptor shared across platforms. Platform-specific ids
@@ -122,6 +125,36 @@ impl Platform {
             Platform::Steam => Err(EngineError::Other("Steam remembers logins by itself — nothing to save".into())),
             Platform::Epic => epic::save_current(name),
             Platform::Discord => discord::save_current(name),
+        }
+    }
+}
+
+impl Platform {
+    /// Safety backups taken before every wipe of the live session (Epic /
+    /// Discord). Steam keeps a single `loginusers.vdf_last` instead.
+    pub fn list_backups(self) -> Vec<Backup> {
+        match self {
+            Platform::Steam => Vec::new(),
+            Platform::Epic => epic::list_backups(),
+            Platform::Discord => discord::list_backups(),
+        }
+    }
+
+    /// Put a safety backup back as the live session. The current live
+    /// session is backed up first, so this is itself undoable.
+    pub fn restore_backup(self, backup: &Path, relaunch: bool) -> Result<(), EngineError> {
+        match self {
+            Platform::Steam => Err(EngineError::Other("Steam has no session backups to restore".into())),
+            Platform::Epic => epic::restore_backup(backup, relaunch),
+            Platform::Discord => discord::restore_backup(backup, relaunch),
+        }
+    }
+
+    pub fn delete_backup(self, backup: &Path) -> Result<(), EngineError> {
+        match self {
+            Platform::Steam => Err(EngineError::Other("Steam has no session backups".into())),
+            Platform::Epic => epic::delete_backup(backup),
+            Platform::Discord => discord::delete_backup(backup),
         }
     }
 }

@@ -35,8 +35,15 @@ fn main() -> anyhow::Result<()> {
     let cfg: store::Config = utility_core::config::load();
 
     // `accountutility --snapshot` — print one rendered frame and exit (layout checks).
-    if std::env::args().any(|a| a == "--snapshot") {
+    // `--snapshot=backups` opens the backup browser for the first installed
+    // Epic/Discord platform first.
+    if let Some(arg) = std::env::args().find(|a| a.starts_with("--snapshot")) {
         let mut app = app::App::new(cfg);
+        if arg == "--snapshot=backups" {
+            if let Some(p) = platforms::Platform::ALL.into_iter().find(|p| p.needs_save() && p.installed()) {
+                app.open_backups(p);
+            }
+        }
         print!("{}", app.snapshot(110, 32, std::time::Duration::from_secs(5))?);
         return Ok(());
     }
@@ -48,7 +55,7 @@ fn main() -> anyhow::Result<()> {
     let result = app.run(&mut terminal);
     ratatui::restore();
     if app.restart_requested {
-        println!("{}: restarting into the new versionâ€¦", APP.name);
+        println!("{}: restarting into the new version…", APP.name);
         std::process::exit(utility_core::update::relaunch().map_err(|e| anyhow::anyhow!(e))?);
     }
     result
