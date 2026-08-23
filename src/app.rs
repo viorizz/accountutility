@@ -1,9 +1,12 @@
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::DefaultTerminal;
-use utility_core::{logger, update};
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::Frame;
+use utility_core::config::CoreSettings;
+use utility_core::logger;
+use utility_core::shell::{self, Help, Product, Shell};
+use utility_core::ui::Hint;
 
 use crate::account_block::Backup;
 use crate::platforms::{Account, Platform};
@@ -20,9 +23,6 @@ pub struct PlatformState {
 }
 
 pub enum AppEvent {
-    LatestRelease(Option<String>),
-    Progress(String),
-    Finished(Result<String, String>),
     Scanned(Vec<PlatformState>),
     Running(Vec<bool>),
     /// Outcome of a switch / save / remove / add-new; triggers a rescan.
@@ -63,8 +63,6 @@ pub enum InputPurpose {
 
 pub enum Modal {
     None,
-    Help,
-    Update { steps: Vec<String>, done: Option<Result<String, String>> },
     Confirm(Action),
     Input { purpose: InputPurpose, id: String, buf: String },
     /// An operation runs in the background; the title says which.
@@ -74,13 +72,9 @@ pub enum Modal {
 }
 
 pub struct App {
+    pub shell: Shell,
     pub cfg: Config,
-    pub elevated: bool,
     pub modal: Modal,
-    pub update: Option<String>,
-    pub status: Option<(String, bool, Instant)>,
-    pub tick: usize,
-    pub restart_requested: bool,
     pub platforms: Vec<PlatformState>,
     /// Index into `Platform::ALL`.
     pub tab: usize,
@@ -91,7 +85,6 @@ pub struct App {
     reopen_backups: Option<Platform>,
     /// Games found running under the client of the action being confirmed.
     pub games_running: Vec<String>,
-    quit: bool,
     first_scan: bool,
     last_poll: Instant,
     tx: Sender<AppEvent>,
@@ -100,34 +93,32 @@ pub struct App {
 
 impl App {
     pub fn new(cfg: Config) -> Self {
+        Self::with_shell(Shell::new(&crate::APP, ui::THEME), cfg)
+    }
+
+    /// Same, without the network: `Shell::offline` — for tests.
+    #[cfg(test)]
+    pub fn offline(cfg: Config) -> Self {
+        Self::with_shell(Shell::offline(&crate::APP, ui::THEME), cfg)
+    }
+
+    fn with_shell(shell: Shell, cfg: Config) -> Self {
         let (tx, rx) = mpsc::channel();
         let mut app = App {
+            shell,
             cfg,
-            elevated: utility_core::is_elevated(),
             modal: Modal::None,
-            update: None,
-            status: None,
-            tick: 0,
-            restart_requested: false,
             platforms: vec![PlatformState::default(); Platform::ALL.len()],
             tab: 0,
             sel: [0; 3],
             scanning: false,
             reopen_backups: None,
             games_running: Vec::new(),
-            quit: false,
             first_scan: true,
             last_poll: Instant::now(),
             tx,
             rx,
         };
-        if !utility_core::cli::update_check_opted_out(&crate::APP) {
-            let tx = app.tx.clone();
-            std::thread::spawn(move || {
-                let tag = update::check_latest().ok().flatten().map(|(t, _)| t);
-                let _ = tx.send(AppEvent::LatestRelease(tag));
-            });
-        }
         app.rescan();
         app
     }
@@ -149,58 +140,8 @@ impl App {
         self.cfg.label(a.platform, &a.id).map(str::to_string).unwrap_or_else(|| a.name.clone())
     }
 
-    /// Render one frame to an in-memory backend after the first scan has
-    /// landed (or `timeout` elapsed) — `--snapshot`, for eyeballing the layout
-    /// from a script.
-    pub fn snapshot(&mut self, width: u16, height: u16, timeout: Duration) -> anyhow::Result<String> {
-        let deadline = Instant::now() + timeout;
-        while self.scanning && Instant::now() < deadline {
-            if let Ok(ev) = self.rx.recv_timeout(Duration::from_millis(50)) {
-                self.on_event(ev);
-            }
-        }
-        let backend = ratatui::backend::TestBackend::new(width, height);
-        let mut terminal = ratatui::Terminal::new(backend)?;
-        terminal.draw(|f| ui::draw(f, self))?;
-        let buf = terminal.backend().buffer();
-        let mut out = String::new();
-        for y in 0..height {
-            let line: String = (0..width).map(|x| buf[(x, y)].symbol()).collect();
-            out.push_str(line.trim_end());
-            out.push('\n');
-        }
-        Ok(out)
-    }
-
-    pub fn run(&mut self, terminal: &mut DefaultTerminal) -> anyhow::Result<()> {
-        while !self.quit {
-            terminal.draw(|f| ui::draw(f, self))?;
-            if event::poll(Duration::from_millis(100))? {
-                if let Event::Key(k) = event::read()? {
-                    if k.kind == KeyEventKind::Press {
-                        self.on_key(k);
-                    }
-                }
-            }
-            while let Ok(ev) = self.rx.try_recv() {
-                self.on_event(ev);
-            }
-            self.tick = self.tick.wrapping_add(1);
-            if self.status.as_ref().is_some_and(|(_, _, t)| t.elapsed() > Duration::from_secs(5)) {
-                self.status = None;
-            }
-            if self.last_poll.elapsed() > Duration::from_secs(2) && !self.scanning {
-                self.last_poll = Instant::now();
-                self.poll_running();
-            }
-        }
-        Ok(())
-    }
-
-    pub fn set_status(&mut self, msg: impl Into<String>, is_err: bool) {
-        let msg = msg.into();
-        logger::log(format!("status: {msg}"));
-        self.status = Some((msg, is_err, Instant::now()));
+    fn set_status(&mut self, msg: impl Into<String>, is_err: bool) {
+        self.shell.set_status(msg, is_err);
     }
 
     // ---------- background work ----------
@@ -309,17 +250,6 @@ impl App {
 
     fn on_event(&mut self, ev: AppEvent) {
         match ev {
-            AppEvent::LatestRelease(tag) => self.update = tag,
-            AppEvent::Progress(s) => {
-                if let Modal::Update { steps, .. } = &mut self.modal {
-                    steps.push(s);
-                }
-            }
-            AppEvent::Finished(r) => {
-                if let Modal::Update { done, .. } = &mut self.modal {
-                    *done = Some(r);
-                }
-            }
             AppEvent::Scanned(states) => {
                 self.platforms = states;
                 self.scanning = false;
@@ -368,22 +298,10 @@ impl App {
         }
     }
 
-    fn on_key(&mut self, k: KeyEvent) {
+    /// Keys while one of our own modals is open. Always consumed.
+    fn on_modal_key(&mut self, k: KeyEvent) {
         match &mut self.modal {
-            Modal::Busy(_) => {}
-            Modal::Help => self.modal = Modal::None,
-            Modal::Update { done, .. } => match (k.code, done.as_ref()) {
-                (KeyCode::Char('a'), Some(Ok(_))) => {
-                    self.cfg.core.auto_update = !self.cfg.core.auto_update;
-                    self.save_cfg();
-                }
-                (KeyCode::Enter, Some(Ok(msg))) if update::updated(msg) => {
-                    self.restart_requested = true;
-                    self.quit = true;
-                }
-                (KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q'), Some(_)) => self.modal = Modal::None,
-                _ => {}
-            },
+            Modal::None | Modal::Busy(_) => {}
             Modal::Confirm(action) => match k.code {
                 KeyCode::Enter | KeyCode::Char('y') => {
                     let action = action.clone();
@@ -423,10 +341,6 @@ impl App {
             }
             Modal::Input { purpose, id, buf } => match k.code {
                 KeyCode::Esc => self.modal = Modal::None,
-                KeyCode::Backspace => {
-                    buf.pop();
-                }
-                KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => buf.push(c),
                 KeyCode::Enter => {
                     let (purpose, id, text) = (*purpose, id.clone(), buf.trim().to_string());
                     match purpose {
@@ -449,23 +363,17 @@ impl App {
                         }
                     }
                 }
-                _ => {}
+                _ => {
+                    shell::edit_key(buf, &k);
+                }
             },
-            Modal::None => self.on_main_key(k),
         }
     }
 
-    fn on_main_key(&mut self, k: KeyEvent) {
+    /// Main-screen keys; `false` hands the key to the shell (`?`, `U`, `c`, `q`…).
+    fn on_main_key(&mut self, k: KeyEvent) -> bool {
         let n = self.state().accounts.len();
         match (k.code, k.modifiers) {
-            (KeyCode::Char('q'), _) | (KeyCode::Esc, _) => self.quit = true,
-            (KeyCode::Char('c'), KeyModifiers::CONTROL) => self.quit = true,
-            (KeyCode::Char('?'), _) => self.modal = Modal::Help,
-            (KeyCode::Char('U'), _) => self.start_update(),
-            (KeyCode::Char('c'), _) => match logger::copy_to_clipboard() {
-                Ok(n) => self.set_status(format!("copied {n} log lines to the clipboard"), false),
-                Err(e) => self.set_status(e, true),
-            },
             (KeyCode::Left, _) | (KeyCode::BackTab, _) => {
                 self.tab = (self.tab + Platform::ALL.len() - 1) % Platform::ALL.len();
             }
@@ -556,8 +464,9 @@ impl App {
                     self.modal = Modal::Input { purpose: InputPurpose::Rename(self.platform()), id: a.id, buf };
                 }
             }
-            _ => {}
+            _ => return false,
         }
+        true
     }
 
     /// Open the safety-backup browser for `p` (lists synchronously — it is a
@@ -617,15 +526,99 @@ impl App {
             self.set_status(e, true);
         }
     }
+}
 
-    fn start_update(&mut self) {
-        self.modal = Modal::Update { steps: Vec::new(), done: None };
-        let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            let r = update::self_update_with(&|s| {
-                let _ = tx.send(AppEvent::Progress(s.to_string()));
-            });
-            let _ = tx.send(AppEvent::Finished(r));
-        });
+impl Product for App {
+    fn shell(&self) -> &Shell {
+        &self.shell
+    }
+    fn shell_mut(&mut self) -> &mut Shell {
+        &mut self.shell
+    }
+    fn core_settings(&self) -> &CoreSettings {
+        &self.cfg.core
+    }
+    fn core_settings_mut(&mut self) -> &mut CoreSettings {
+        &mut self.cfg.core
+    }
+    fn save_config(&self) -> Result<(), String> {
+        utility_core::config::save(&self.cfg)
+    }
+    fn hints(&self) -> &[Hint] {
+        ui::HINTS
+    }
+    fn help(&self) -> Help {
+        ui::help()
+    }
+    fn draw(&self, f: &mut Frame) {
+        ui::draw(f, self)
+    }
+    fn loading(&self) -> bool {
+        self.scanning
+    }
+
+    fn on_tick(&mut self) {
+        while let Ok(ev) = self.rx.try_recv() {
+            self.on_event(ev);
+        }
+        if self.last_poll.elapsed() > Duration::from_secs(2) && !self.scanning {
+            self.last_poll = Instant::now();
+            self.poll_running();
+        }
+    }
+
+    fn on_key(&mut self, k: KeyEvent) -> bool {
+        if matches!(self.modal, Modal::None) {
+            self.on_main_key(k)
+        } else {
+            self.on_modal_key(k);
+            true
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::crossterm::event::KeyModifiers;
+
+    fn app() -> App {
+        utility_core::register(&crate::APP);
+        App::offline(Config::default())
+    }
+
+    fn key(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn frame_renders_header_and_hints() {
+        let mut app = app();
+        let frame = shell::snapshot(&mut app, 110, 30, Duration::from_secs(5)).unwrap();
+        assert!(frame.contains("Account Utility"));
+        assert!(frame.contains("Platforms"));
+        assert!(frame.contains("b backups"));
+    }
+
+    #[test]
+    fn g_toggles_the_game_guard_and_reports() {
+        let mut app = app();
+        assert!(app.cfg.warn_game_running);
+        shell::handle_key(&mut app, key('g'));
+        assert!(!app.cfg.warn_game_running);
+        assert!(app.shell.status_ref().is_some_and(|(m, _)| m.contains("off")));
+    }
+
+    #[test]
+    fn own_modals_swallow_shell_globals() {
+        let mut app = app();
+        app.modal = Modal::Input { purpose: InputPurpose::Rename(Platform::Steam), id: "1".into(), buf: String::new() };
+        shell::handle_key(&mut app, key('q'));
+        assert!(!app.shell.quit, "q inside a text input must type, not quit");
+        assert!(matches!(&app.modal, Modal::Input { buf, .. } if buf == "q"));
+        shell::handle_key(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(matches!(app.modal, Modal::None));
+        shell::handle_key(&mut app, key('?'));
+        assert!(app.shell.modal_open());
     }
 }

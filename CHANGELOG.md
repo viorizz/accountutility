@@ -11,6 +11,7 @@ Toward MVP: bring over AccSwitch's accounts, don't kill a running game by accide
 - **Game-running guard**: before a switch, sign-out or backup restore closes Steam or the Epic launcher, the confirm modal lists any game that client has running (direct child processes, launcher helpers filtered out) and warns that closing the client kills it. `g` toggles the guard (persisted as `warn_game_running`). `--list` shows running games too.
 - **Last used** for Epic / Discord snapshots: a `meta.json` sidecar is written on every save and switch and shown like Steam's timestamps; snapshots without one (imports) show the newest file's time instead.
 - Snapshot folder names drop trailing dots/spaces explicitly (Windows does it silently), so an account called `Name.` resolves to the folder that really exists.
+- Now on **utility-core v0.2.0**'s `shell`: the event loop, Shift+U update dialog, `?` help, `c` copy-log and `--snapshot` renderer are the shared ones — ~200 lines of local copies gone, behaviour unchanged. GitHub Actions pinned by commit SHA; `packaging/release.ps1` cuts a release after checking CHANGELOG/Cargo.toml/tree.
 - Footer hints trimmed to fit 110 columns (`l` rename and `t` relaunch stay in `?`).
 - Tested on the author's machine: Steam live switch verified; **Epic and Discord switching has not been exercised live yet** — only the import, listing and snapshot paths.
 

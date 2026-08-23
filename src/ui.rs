@@ -3,16 +3,16 @@ use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Frame;
+use utility_core::shell::{self, Help, Shell};
 use utility_core::text::fit;
-use utility_core::ui::{draw_footer, draw_header, modal_block, spinner, HeaderStatus, Hint, Theme};
+use utility_core::ui::{modal_block, Hint, Theme};
 
 use crate::app::{Action, App, InputPurpose, Modal, PlatformState};
 use crate::platforms::Platform;
-use crate::APP;
 
 pub const THEME: Theme = Theme::ACCOUNT;
 
-const HINTS: &[Hint] = &[
+pub const HINTS: &[Hint] = &[
     ("←→", "platform"),
     ("↑↓", "select"),
     ("⏎/1-9", "switch"),
@@ -25,31 +25,36 @@ const HINTS: &[Hint] = &[
     ("q", "quit"),
 ];
 
+/// The `?` overlay: every footer hint plus the keys that did not fit there.
+pub fn help() -> Help {
+    Help::from_hints(HINTS)
+        .row("l", "rename (display label only)")
+        .row("t", "toggle relaunching the client after a switch")
+        .row("g", "toggle the warning when a game is running before a switch")
+        .row("r", "rescan")
+        .note("How it works: the clients' own session files and registry values are copied verbatim, never read. Before any wipe, the live session is backed up to %APPDATA%\\accountutility\\backup (last 3 kept); Steam's loginusers.vdf is copied to loginusers.vdf_last.")
+        .width(72)
+}
+
 pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
-    let rows = Layout::vertical([Constraint::Length(3), Constraint::Min(6), Constraint::Length(1)]).split(area);
+    let [header, body, footer] = Shell::layout(area);
 
-    let status = HeaderStatus {
-        update_available: app.update.clone(),
-        show_elevation: false,
-        elevated: app.elevated,
-        ..Default::default()
-    };
-    draw_header(f, rows[0], &THEME, &APP, &status);
+    let mut status = app.shell.header_status();
+    status.show_elevation = false;
+    app.shell.draw_header(f, header, &status);
 
-    let cols = Layout::horizontal([Constraint::Length(32), Constraint::Min(30)]).split(rows[1]);
+    let cols = Layout::horizontal([Constraint::Length(32), Constraint::Min(30)]).split(body);
     draw_platforms(f, cols[0], app);
     draw_accounts(f, cols[1], app);
 
-    draw_footer(f, rows[2], &THEME, app.status.as_ref().map(|(m, e, _)| (m.as_str(), *e)), HINTS);
+    app.shell.draw_footer(f, footer, HINTS);
 
     match &app.modal {
         Modal::None => {}
-        Modal::Help => draw_help(f, area),
-        Modal::Update { steps, done } => draw_update(f, area, app, steps, done.as_ref()),
         Modal::Confirm(action) => draw_confirm(f, area, app, action),
         Modal::Input { purpose, buf, .. } => draw_input(f, area, *purpose, buf),
-        Modal::Busy(title) => draw_busy(f, area, app, title),
+        Modal::Busy(title) => shell::draw_busy(f, area, &THEME, app.shell.tick, title),
         Modal::Backups { platform, items, sel } => draw_backups(f, area, *platform, items, *sel),
     }
 }
@@ -58,7 +63,7 @@ fn draw_platforms(f: &mut Frame, area: Rect, app: &App) {
     let title = if app.scanning {
         Line::from(vec![
             Span::styled(" Platforms ", Style::new().fg(THEME.text).bold()),
-            Span::styled(format!("{} ", spinner(app.tick)), Style::new().fg(THEME.accent)),
+            Span::styled(format!("{} ", app.shell.spinner()), Style::new().fg(THEME.accent)),
         ])
     } else {
         Line::from(Span::styled(" Platforms ", Style::new().fg(THEME.text).bold()))
@@ -235,33 +240,6 @@ fn draw_accounts(f: &mut Frame, area: Rect, app: &App) {
 
 // ---------- modals ----------
 
-fn draw_help(f: &mut Frame, area: Rect) {
-    let inner = modal_block(f, area, 72, 25, "Help", THEME.accent);
-    let row = |k: &str, t: &str| Line::from(vec![THEME.key(format!("{k:>8}")), THEME.dim(format!("  {t}"))]);
-    let lines = vec![
-        row("←→ Tab", "choose platform (Steam · Epic Games · Discord)"),
-        row("↑↓", "select an account"),
-        row("⏎ / 1-9", "switch to it — the client is closed first if it is running"),
-        row("s", "save the live Epic / Discord session under a name"),
-        row("a", "sign out so you can log into another account (then s to save it)"),
-        row("l", "rename (display label only)"),
-        row("x / Del", "forget the account here — never touches the platform's servers"),
-        row("t", "toggle relaunching the client after a switch"),
-        row("b", "browse the safety backups of the live session; ⏎ restores one, x deletes it"),
-        row("m", "import accounts from AccSwitch's store (copied, never moved)"),
-        row("g", "toggle the warning when a game is running before a switch"),
-        row("r", "rescan"),
-        row("Shift+U", "check for / install an update"),
-        row("c", "copy the session log to the clipboard"),
-        Line::from(""),
-        Line::from(THEME.dim("  How it works: the clients' own session files and registry values are")),
-        Line::from(THEME.dim("  copied verbatim, never read. Before any wipe, the live session is backed")),
-        Line::from(THEME.dim("  up to %APPDATA%\\accountutility\\backup (last 3 kept); Steam's")),
-        Line::from(THEME.dim("  loginusers.vdf is copied to loginusers.vdf_last.")),
-    ];
-    f.render_widget(Paragraph::new(lines), inner);
-}
-
 fn draw_confirm(f: &mut Frame, area: Rect, app: &App, action: &Action) {
     let (title, color, lines) = match action {
         Action::Switch(p, a) => {
@@ -392,19 +370,7 @@ fn draw_input(f: &mut Frame, area: Rect, purpose: InputPurpose, buf: &str) {
         ),
         InputPurpose::Rename(_) => ("Rename", "Display label", "Empty restores the platform's own name."),
     };
-    let inner = modal_block(f, area, 60, 8, title, THEME.accent);
-    let lines = vec![
-        Line::from(THEME.dim(prompt)),
-        Line::from(vec![
-            Span::styled("› ", Style::new().fg(THEME.accent)),
-            Span::styled(buf.to_string(), Style::new().fg(THEME.text)),
-            Span::styled("▏", Style::new().fg(THEME.accent_soft)),
-        ]),
-        Line::from(""),
-        Line::from(THEME.dim(hint)),
-        Line::from(vec![THEME.key("Enter"), THEME.dim(" save   "), THEME.key("Esc"), THEME.dim(" cancel")]),
-    ];
-    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    shell::draw_input(f, area, &THEME, title, prompt, buf, hint);
 }
 
 fn draw_backups(f: &mut Frame, area: Rect, p: Platform, items: &[crate::account_block::Backup], sel: usize) {
@@ -489,39 +455,3 @@ fn human_size(n: u64) -> String {
     }
 }
 
-fn draw_busy(f: &mut Frame, area: Rect, app: &App, title: &str) {
-    let inner = modal_block(f, area, 60, 5, "Working", THEME.accent);
-    let line = Line::from(vec![
-        Span::styled(format!("{} ", spinner(app.tick)), Style::new().fg(THEME.accent)),
-        Span::styled(title.to_string(), Style::new().fg(THEME.text)),
-    ]);
-    f.render_widget(Paragraph::new(line).wrap(Wrap { trim: false }), inner);
-}
-
-fn draw_update(f: &mut Frame, area: Rect, app: &App, steps: &[String], done: Option<&Result<String, String>>) {
-    let inner = modal_block(f, area, 70, 14, "Update", THEME.accent);
-    let mut lines: Vec<Line> = steps.iter().map(|s| Line::from(THEME.dim(format!("  {s}")))).collect();
-    match done {
-        None => lines.push(Line::from(vec![
-            Span::styled(format!("  {} ", spinner(app.tick)), Style::new().fg(THEME.accent)),
-            THEME.dim("working…"),
-        ])),
-        Some(Ok(msg)) => {
-            lines.push(Line::from(""));
-            lines.push(Line::from(Span::styled(format!("  {msg}"), Style::new().fg(THEME.ok))));
-            lines.push(Line::from(""));
-            let auto = if app.cfg.core.auto_update { "on" } else { "off" };
-            lines.push(Line::from(vec![THEME.key("  a"), THEME.dim(format!(" auto-update at launch: {auto}"))]));
-            if utility_core::update::updated(msg) {
-                lines.push(Line::from(vec![THEME.key("  Enter"), THEME.dim(" restart now")]));
-            }
-            lines.push(Line::from(vec![THEME.key("  Esc"), THEME.dim(" close")]));
-        }
-        Some(Err(e)) => {
-            lines.push(Line::from(""));
-            lines.push(Line::from(Span::styled(format!("  {e}"), Style::new().fg(THEME.err))));
-            lines.push(Line::from(vec![THEME.key("  Esc"), THEME.dim(" close")]));
-        }
-    }
-    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
-}
