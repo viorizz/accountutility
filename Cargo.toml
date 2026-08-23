@@ -1,0 +1,32 @@
+[package]
+name = "accountutility"
+version = "0.1.0"
+edition = "2021"
+description = "A terminal account switcher for Windows: swap Steam, Epic Games and Discord sessions in seconds, no credentials stored."
+license = "MIT"
+repository = "https://github.com/viorizz/accountutility"
+
+[dependencies]
+utility-core = { git = "https://github.com/viorizz/utility-core", tag = "v0.1.0" }
+ratatui = "0.29"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+thiserror = "1"
+winreg = "0.52"
+glob = "0.3"
+rusty-leveldb = "4.0"
+chrono = "0.4"
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.59"
+features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+]
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

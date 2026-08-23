@@ -1,0 +1,76 @@
+#[cfg(not(windows))]
+compile_error!("accountutility targets Windows");
+
+mod account_block;
+mod app;
+mod engine;
+mod leveldb_reader;
+mod platforms;
+mod store;
+mod ui;
+mod vdf;
+
+use utility_core::{cli, AppInfo};
+
+pub static APP: AppInfo = AppInfo {
+    name: "accountutility",
+    display_name: "Account Utility",
+    repo: "viorizz/accountutility",
+    tagline: "switch Steam · Epic · Discord accounts",
+    version: env!("CARGO_PKG_VERSION"),
+    build_epoch: env!("BUILD_EPOCH"),
+};
+
+fn main() -> anyhow::Result<()> {
+    if let Some(code) = cli::handle_common_args(&APP) {
+        std::process::exit(code);
+    }
+    utility_core::init(&APP);
+
+    // `accountutility --list` — non-interactive read-only listing for scripting / tests.
+    if std::env::args().any(|a| a == "--list" || a == "-l") {
+        return list();
+    }
+
+    let cfg: store::Config = utility_core::config::load();
+
+    // `accountutility --snapshot` — print one rendered frame and exit (layout checks).
+    if std::env::args().any(|a| a == "--snapshot") {
+        let mut app = app::App::new(cfg);
+        print!("{}", app.snapshot(110, 32, std::time::Duration::from_secs(5))?);
+        return Ok(());
+    }
+    cli::auto_update_on_launch(&APP, cfg.core.auto_update);
+
+    let mut terminal = ratatui::init();
+    let _ = utility_core::ui::set_terminal_title(&APP);
+    let mut app = app::App::new(cfg);
+    let result = app.run(&mut terminal);
+    ratatui::restore();
+    if app.restart_requested {
+        println!("{}: restarting into the new versionâ€¦", APP.name);
+        std::process::exit(utility_core::update::relaunch().map_err(|e| anyhow::anyhow!(e))?);
+    }
+    result
+}
+
+fn list() -> anyhow::Result<()> {
+    for p in platforms::Platform::ALL {
+        if !p.installed() {
+            println!("{:<11} not installed", p.label());
+            continue;
+        }
+        let running = if p.is_running() { "running" } else { "closed" };
+        match p.list() {
+            Ok(accounts) => {
+                println!("{:<11} {running}, {} account(s)", p.label(), accounts.len());
+                for a in accounts {
+                    let cur = if a.current { "*" } else { " " };
+                    println!("  {cur} {:<24} {:<18} {:<20} {}", a.name, a.account_name, a.id, a.last_used);
+                }
+            }
+            Err(e) => println!("{:<11} {running}, error: {e}", p.label()),
+        }
+    }
+    Ok(())
+}
